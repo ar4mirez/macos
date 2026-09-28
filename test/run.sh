@@ -2237,6 +2237,151 @@ t_brave_adopt() {
 check "brave adopt declares extensions installed by hand (store installs only, names from manifests)" t_brave_adopt
 
 # ---------------------------------------------------------------------------
+section "Claude accounts"
+
+claude_env() {
+  dotfiles_env
+  mkdir -p "$HOME/.claude/skills"
+  echo '{}' >"$HOME/.claude/settings.json"
+  CC="$MACOS_DOTFILES/macos/claude.conf"
+  CW="$HOME/.local/bin/claude-personal"
+  CH="$HOME/.claude-personal"
+}
+
+t_claude_add() {
+  claude_env
+  "$M" claude add personal >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qx 'personal' "$CC" && grep -q '^# Extra Claude Code accounts' "$CC" || { cat "$CC"; return 1; }
+  [ -x "$CW" ] && grep -q 'CLAUDE_CONFIG_DIR="$HOME/.claude-personal"' "$CW" || { cat "$CW"; return 1; }
+  [ "$(readlink "$CH/settings.json")" = "$HOME/.claude/settings.json" ] &&
+    [ "$(readlink "$CH/skills")" = "$HOME/.claude/skills" ] &&
+    [ ! -e "$CH/CLAUDE.md" ] && [ "$(stat -f %Lp "$CH")" = 700 ] || return 1
+  grep -q 'Next: run claude-personal' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  "$M" claude add personal >"$SANDBOX/o" 2>&1 && return 1
+  grep -q "already declared" "$SANDBOX/o" || return 1
+  "$M" claude add cuemby >/dev/null 2>&1 && [ "$(grep -v '^#' "$CC" | tr '\n' ' ')" = "personal cuemby " ] &&
+    [ -x "$HOME/.local/bin/claude-cuemby" ]
+}
+check "claude add declares an account and makes its command and shared config" t_claude_add
+
+t_claude_add_invalid() {
+  claude_env
+  "$M" claude add Bad_Name >"$SANDBOX/o" 2>&1 && return 1
+  grep -q 'lowercase letters, digits and dashes' "$SANDBOX/o" || return 1
+  "$M" claude add default >"$SANDBOX/o" 2>&1 && return 1
+  grep -q "'default' is plain claude" "$SANDBOX/o" && [ ! -e "$CC" ] || return 1
+  printf 'a  # comment\na\nNope\n' >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 && return 1
+  grep -q 'account a is declared twice' "$SANDBOX/o" && grep -q 'lowercase letters, digits and dashes: Nope' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  ( "$M" doctor >"$SANDBOX/o" 2>&1 ) && return 1
+  grep -q 'FAIL  invalid claude.conf' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude add and apply refuse invalid and duplicate names" t_claude_add_invalid
+
+t_claude_add_dry_run() {
+  claude_env
+  "$M" claude add personal --dry-run >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -e "$CC" ] && [ ! -e "$CW" ] && [ ! -e "$CH" ] &&
+    grep -q "would write $CC" "$SANDBOX/o" && grep -q "would write $CW" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude add --dry-run changes nothing and shows what it would make" t_claude_add_dry_run
+
+t_claude_apply_quiet() {
+  claude_env
+  printf 'personal   # me\n' >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -q 'ok Claude account personal:' "$SANDBOX/o" && [ -x "$CW" ] || { cat "$SANDBOX/o"; return 1; }
+  "$M" apply >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ "$(grep -c '^ ok ' "$SANDBOX/o")" -eq 1 ] && grep -q 'Claude account personal up to date' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  # Without accounts (and nothing to clean up), apply doesn't mention Claude.
+  rm -f "$CW" && : >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 && ! grep -q 'Claude accounts' "$SANDBOX/o"
+}
+check "apply converges claude.conf, and a second apply changes nothing" t_claude_apply_quiet
+
+t_claude_wrapper() {
+  claude_env
+  "$M" claude add personal >/dev/null 2>&1 || return 1
+  printf '#!/bin/sh\necho "dir=$CLAUDE_CONFIG_DIR args=$*"\n' >"$HOME/.local/bin/claude" && chmod +x "$HOME/.local/bin/claude"
+  [ "$("$CW" -p "hi there")" = "dir=$HOME/.claude-personal args=-p hi there" ]
+}
+check "claude-<name> runs claude with that account's CLAUDE_CONFIG_DIR" t_claude_wrapper
+
+t_claude_keeps_foreign_files() {
+  claude_env
+  mkdir -p "$CH" "$HOME/.local/bin"
+  echo '{"mine": 1}' >"$CH/settings.json"
+  echo 'not ours' >"$CW"
+  echo 'not ours' >"$HOME/.local/bin/claude-other"
+  "$M" claude add personal >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -L "$CH/settings.json" ] && grep -q mine "$CH/settings.json" && [ -L "$CH/skills" ] &&
+    [ "$(cat "$CW")" = 'not ours' ] && grep -q "macos didn't make it" "$SANDBOX/o" &&
+    [ "$(cat "$HOME/.local/bin/claude-other")" = 'not ours' ] || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude accounts never replace files macos didn't make (an account's own settings stay)" t_claude_keeps_foreign_files
+
+t_claude_remove() {
+  claude_env
+  "$M" claude add personal >/dev/null 2>&1 && "$M" claude add cuemby >/dev/null 2>&1 || return 1
+  echo 'not ours' >"$HOME/.local/bin/claude-other"
+  "$M" claude remove personal --yes >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  ! grep -qx personal "$CC" && grep -qx cuemby "$CC" && [ ! -e "$CW" ] && [ -d "$CH" ] &&
+    grep -q 'history stays in' "$SANDBOX/o" && [ -x "$HOME/.local/bin/claude-cuemby" ] &&
+    [ -f "$HOME/.local/bin/claude-other" ] || { cat "$SANDBOX/o"; return 1; }
+  # Deleting the line by hand: the next apply removes the command.
+  : >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 && [ ! -e "$HOME/.local/bin/claude-cuemby" ] && [ -d "$HOME/.claude-cuemby" ] || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude remove (or deleting the line) drops the command, never the account's history" t_claude_remove
+
+t_claude_remove_dry_run() {
+  claude_env
+  "$M" claude add personal >/dev/null 2>&1 || return 1
+  "$M" claude remove personal --dry-run >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qx personal "$CC" && [ -x "$CW" ] && grep -q "would run: rm -f $CW" "$SANDBOX/o"
+}
+check "claude remove --dry-run changes nothing" t_claude_remove_dry_run
+
+t_claude_list() {
+  claude_env
+  "$M" claude >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -q 'No extra accounts' "$SANDBOX/o" || return 1
+  "$M" claude add personal >/dev/null 2>&1 || return 1
+  echo '{"oauthAccount": {"emailAddress": "me@example.com", "organizationName": "Acme"}}' >"$CH/.claude.json"
+  echo '{"oauthAccount": {"emailAddress": "work@example.com"}}' >"$HOME/.claude.json"
+  "$M" claude list >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qE '^  default +claude +work@example.com$' "$SANDBOX/o" &&
+    grep -qE '^  personal +claude-personal +me@example.com \(Acme\)$' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  rm "$CW"
+  "$M" claude >"$SANDBOX/o" 2>&1 && grep -q "claude-personal missing or outdated" "$SANDBOX/o"
+}
+check "claude list shows each account and who it is signed in as" t_claude_list
+
+t_claude_doctor() {
+  claude_env
+  doctor_env
+  "$M" claude add personal >/dev/null 2>&1 || return 1
+  ( "$M" doctor >"$SANDBOX/o" 2>&1 ) || { cat "$SANDBOX/o"; return 1; }
+  grep -q 'ok    claude-personal: not signed in yet' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  rm "$CW"
+  ( "$M" doctor >"$SANDBOX/o" 2>&1 ) || { cat "$SANDBOX/o"; return 1; }
+  grep -q "warn  claude-personal missing or outdated ('macos apply' fixes it)" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+}
+check "doctor checks each Claude account's command" t_claude_doctor
+
+t_claude_uninstall() {
+  claude_env
+  local copy="$SANDBOX/engine-copy3"
+  rm -rf "$copy" && cp -R "$ROOT" "$copy" && copy="$(cd "$copy" && pwd -P)"
+  "$M" claude add personal >/dev/null 2>&1 || return 1
+  MACOS_INSTALL_DIR="$copy" "$copy/bin/macos" uninstall --yes >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -e "$CW" ] && [ -d "$CH" ] || { cat "$SANDBOX/o"; return 1; }
+}
+check "uninstall removes the claude-<name> commands, keeping each account's history" t_claude_uninstall
+
+rm -rf "$HOME/.local/bin" "$HOME"/.claude-*
+
+# ---------------------------------------------------------------------------
 section "dev mode"
 
 # Two engine copies: "installed" (A) and a dev clone (B) that reports 9.9.9-dev.

@@ -26,6 +26,7 @@ This repo is only the **engine**. It holds no personal data. Everything personal
       brave.json          Brave policies (merged across profiles)
       brave-extensions.conf  extensions installed in every Brave profile
   macos/orgs.conf         git identities (see Identity)
+  macos/claude.conf       extra Claude Code accounts, on every Mac (see Claude accounts)
   zsh/ git/ ssh/ …        Stow packages, each mirroring $HOME
 ```
 
@@ -75,6 +76,7 @@ macos hook        list | run <event>: your scripts at post-apply, post-update an
 macos defaults    apply | check
 macos identity    1Password SSH agent, git identities, commit signing
 macos brave       list | add | remove | adopt extensions for every Brave profile
+macos claude      list | add | remove extra Claude Code accounts (claude-<name>)
 macos doctor      Report what is actually true, plus pending manual steps
 macos update      Update everything: engine, dotfiles, migrations, apply, then upgrade
 macos uninstall   Unlink dotfiles, remove the engine (apps are left alone)
@@ -205,6 +207,26 @@ macos brave adopt                        # installed one by hand? declare it so 
 ```
 
 Any change is regenerated into the configuration profile and opened for approval. `defaults check` and `doctor` report it until macOS applies it. Restart Brave afterwards, and each profile installs the extensions on its own.
+
+## Claude accounts
+
+The `claude` CLI holds one signed-in account. `macos claude` gives each extra account its own command, so they all stay signed in side by side. Plain `claude` stays your default account.
+
+```sh
+macos claude                  # every account, and who each is signed in as
+macos claude add cuemby       # declare it and make claude-cuemby; then run it and sign in
+macos claude remove cuemby    # remove claude-cuemby (asks); its login and history stay
+```
+
+- **Every Mac, not per profile:** the accounts live in `macos/claude.conf` in the dotfiles repo, one name per line. `add` and `remove` edit it for you. Commit it, and your other Macs follow on their next `macos update`.
+- **How it works:**
+  - `claude-<name>` runs `claude` with `CLAUDE_CONFIG_DIR=~/.claude-<name>`. That directory holds the account's history and `.claude.json`, and the CLI keeps its login in a separate Keychain entry.
+  - Each account links your `~/.claude` `settings.json`, `CLAUDE.md`, `agents`, `commands`, `skills` and `keybindings.json`, so it behaves like your default one. A real file of its own in `~/.claude-<name>` is kept, as a per-account override.
+- **Data is never deleted:** removing an account removes only its command. Its login and history stay in `~/.claude-<name>` until you delete that directory.
+- **The Desktop app is not covered:**
+  - The released app ignores `CLAUDE_USER_DATA_DIR`, deleting it at startup, and refuses to start with `--user-data-dir`. A second, separately signed-in copy is deliberately not possible.
+  - The app includes its own multi-account support, switched on from Anthropic's side (and possibly off by an organization's policy).
+  - Until then, use claude.ai in a separate Brave profile for each account, or sign out and back in.
 
 ## Identity
 

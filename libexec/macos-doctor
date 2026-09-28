@@ -9,7 +9,7 @@
 
 # shellcheck source=lib/common.sh
 . "${MACOS_ROOT:=$(cd -- "$(dirname -- "$0")/.." && pwd -P)}/lib/common.sh"
-for _lib in run pending profile brew dotfiles defaults system brave identity engine hooks; do
+for _lib in run pending profile brew dotfiles defaults system brave identity engine hooks claude; do
   # shellcheck source=/dev/null
   . "$MACOS_ROOT/lib/$_lib.sh"
 done
@@ -162,6 +162,26 @@ fi
 [ "$(brave_policy_state)" = ok ] && pending_done brave-policy
 if [ -x "$TAILSCALE_CLI" ] && "$TAILSCALE_CLI" status >/dev/null 2>&1; then
   pending_done tailscale
+fi
+
+if ! claude_err="$( (claude_accounts >/dev/null) 2>&1)"; then
+  die_caught
+  section "Claude accounts"
+  bad "invalid claude.conf: $(grep -v '^ *x ' <<<"$claude_err" | head -n 3 | words)"
+else
+  claude_names="$(claude_accounts)"
+  claude_drift="$(claude_accounts_check 2>/dev/null || true)"
+  if [ -n "$claude_names" ] || [ -n "$claude_drift" ]; then
+    section "Claude accounts"
+    while IFS= read -r _n; do
+      [ -n "$_n" ] || continue
+      _who="$(claude_cli_account "$(claude_config_dir "$_n")")"
+      good "claude-$_n: ${_who:-not signed in yet}"
+    done <<<"$claude_names"
+    while IFS= read -r _d; do
+      [ -n "$_d" ] && meh "${_d#drift } ('macos apply' fixes it)"
+    done <<<"$claude_drift"
+  fi
 fi
 
 section "Identity"

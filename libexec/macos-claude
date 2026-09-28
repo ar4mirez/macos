@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# macos:summary=List, add or remove extra Claude Code accounts (claude-<name>)
+# macos:usage=macos claude [list] | add <name> | remove <name> [--dry-run] [--yes]
+#
+#   list            every account and who its CLI is signed in as
+#   add <name>      declare an account in ~/.dotfiles/macos/claude.conf and
+#                   make its command, claude-<name>, now
+#   remove <name>   undeclare it and remove claude-<name>; its history stays
+#                   in ~/.claude-<name>
+#
+# Plain `claude` is the default account. The accounts are the same on every
+# Mac: commit claude.conf, and the others pick it up on their next
+# `macos update`.
+
+# shellcheck source=lib/common.sh
+. "${MACOS_ROOT:=$(cd -- "$(dirname -- "$0")/.." && pwd -P)}/lib/common.sh"
+for _lib in run prompt lock claude; do
+  # shellcheck source=/dev/null
+  . "$MACOS_ROOT/lib/$_lib.sh"
+done
+unset _lib
+
+action="${1:-list}"
+[ $# -gt 0 ] && shift
+name=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n | --dry-run) MACOS_DRY_RUN=1 ;;
+    -y | --yes) MACOS_YES=1 ;;
+    -*) die "unknown option: $1 (see 'macos claude --help')" ;;
+    *)
+      [ -z "$name" ] || die "one account at a time (got '$name' and '$1')"
+      name="$1"
+      ;;
+  esac
+  shift
+done
+export MACOS_DRY_RUN MACOS_YES
+
+[ -d "$MACOS_DOTFILES/macos" ] || die "no dotfiles at $MACOS_DOTFILES; run 'macos bootstrap' first"
+conf="$(claude_conf)"
+names="$(claude_accounts)"
+
+# declared <name>
+declared() { grep -qxF -- "$1" <<<"$names"; }
+
+# need_name <action>
+need_name() {
+  [ -n "$name" ] || die "usage: macos claude $1 <name>"
+}
+
+# show <name> <command> <config dir>
+show() {
+  local who
+  who="$(claude_cli_account "$3")"
+  printf '  %-12s %-20s %s\n' "$1" "$2" "${who:-not signed in}"
+}
+
+# converge <new conf> — write it to claude.conf, under the lock.
+converge() {
+  lock_acquire
+  dry_run || log_to_file
+  dry_run && say "Dry run: nothing will be changed."
+  write_file "$conf" <"$1"
+}
+
+case "$action" in
+  list)
+    [ -n "$name" ] && die "usage: macos claude list"
+    show default claude "$HOME/.claude"
+    while IFS= read -r n; do
+      [ -n "$n" ] && show "$n" "claude-$n" "$(claude_config_dir "$n")"
+    done <<<"$names"
+    if [ -z "$names" ]; then
+      say "No extra accounts. Add one with: macos claude add <name>"
+    fi
+    drift="$(claude_accounts_check 2>/dev/null || true)"
+    if [ -n "$drift" ]; then
+      warn "not in place yet ('macos apply' fixes it):"
+      sed 's/^drift /    /' <<<"$drift" >&2
+    fi
+    ;;
+  add)
+    need_name add
+    [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "an account name is lowercase letters, digits and dashes (like cuemby or side-project)"
+    [ "$name" != default ] || die "'default' is plain claude; pick another name"
+    if declared "$name"; then
+      die "account '$name' is already declared in $conf"
+    fi
+    new="$(mktemp "${TMPDIR:-/tmp}/macos-claude.XXXXXX")"
+    on_exit "rm -f '$new'"
+    if [ -f "$conf" ]; then
+      cat "$conf" >"$new"
+    else
+      printf '%s\n' "# Extra Claude Code accounts, one name per line: each gets its own" \
+        "# claude-<name> command and login. Add one with 'macos claude add <name>'." >"$new"
+    fi
+    printf '%s\n' "$name" >>"$new"
+    converge "$new"
+    ok "declared the $name account in $conf"
+    claude_accounts_apply "$new"
+    say "Next: run claude-$name and sign in with that account (it asks on first run, or use /login)."
+    say "Commit $conf so your other Macs get it too."
+    ;;
+  remove)
+    need_name remove
+    declared "$name" || die "no account '$name' in $conf"
+    dry_run || confirm "Remove claude-$name? Its login and history stay in $(claude_config_dir "$name")." ||
+      { skip "nothing changed"; exit 0; }
+    new="$(mktemp "${TMPDIR:-/tmp}/macos-claude.XXXXXX")"
+    on_exit "rm -f '$new'"
+    awk -v n="$name" '{ k = $0; sub(/#.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k) } k != n' "$conf" >"$new"
+    converge "$new"
+    ok "removed the $name account from $conf"
+    claude_accounts_apply "$new"
+    say "Commit $conf so your other Macs drop it too."
+    ;;
+  *) die "unknown action '$action' (list, add or remove)" ;;
+esac

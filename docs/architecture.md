@@ -27,6 +27,12 @@ The engine (this repo, public) holds no personal data. Brewfiles, `defaults.conf
 - Hooks (`lib/hooks.sh`) are per-profile data like everything else: `macos/profiles/<p>/hooks/<event>.d/`, then `~/.config/macos/hooks/`. `login` hooks run from one LaunchAgent, which `apply` installs only while a login hook exists.
 - Settings that aren't a single key (Dock layout, Caps Lock, keyboard shortcuts, default browser, the Brave policy profile) are named imperative steps, configured by `dock.conf`, `system.conf` and `brave.mobileconfig`.
 
+## Claude accounts
+- The CLI reads `CLAUDE_CONFIG_DIR`, and suffixes its Keychain entry with a hash of that directory. So each extra account is a directory, `~/.claude-<name>`, plus a generated `claude-<name>` wrapper (`lib/claude.sh`).
+- The accounts are not per profile: they're logins, so `macos/claude.conf` sits beside `orgs.conf`, and `macos claude add` edits it.
+- The Desktop app is out of scope. Its packaged build deletes `CLAUDE_USER_DATA_DIR` unless a signed developer token is present, and refuses `--user-data-dir`. Its own multi-account support sits behind a server-side flag. Working around that would mean defeating a deliberate protection.
+- The engine never deletes an account's directory. A wrapper is removed only when it carries the engine's marker line.
+
 ## Bootstrap constraints
 - **No stdin:** under `curl | bash`, stdin is the pipe, so prompts read from `/dev/tty`. `MACOS_PROFILE=… MACOS_YES=1` runs the whole thing without prompts.
 - **Old bash:** a fresh Mac only has `/bin/bash` 3.2, so `boot.sh`, `bin/macos`, `lib/` and `bootstrap` must stay 3.2-safe.

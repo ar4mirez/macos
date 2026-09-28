@@ -12,7 +12,7 @@
 
 # shellcheck source=lib/common.sh
 . "${MACOS_ROOT:=$(cd -- "$(dirname -- "$0")/.." && pwd -P)}/lib/common.sh"
-for _lib in run prompt lock profile dotfiles engine; do
+for _lib in run prompt lock profile dotfiles engine claude; do
   # shellcheck source=/dev/null
   . "$MACOS_ROOT/lib/$_lib.sh"
 done
@@ -65,6 +65,8 @@ if [ -d "$HOME/.config/git/identity.d" ]; then
   run rm -rf "$HOME/.config/git/identity.d"
 fi
 dotfiles_restore_backups "$linked_paths"
+# Extra Claude accounts: their commands go, their logins and history stay.
+_claude_prune ""
 # Without the ssh config and agent link, gh over ssh would fail.
 if command -v gh >/dev/null 2>&1 && [ "$(gh config get git_protocol -h github.com 2>/dev/null)" = ssh ]; then
   run gh config set git_protocol https -h github.com
