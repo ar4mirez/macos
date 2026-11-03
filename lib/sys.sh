@@ -29,3 +29,6 @@
 
 # Tailscale's CLI inside the app bundle (used to detect a finished login).
 : "${TAILSCALE_CLI:=/Applications/Tailscale.app/Contents/MacOS/Tailscale}"
+
+# The Claude Desktop app (its icon goes on the per-account launchers).
+: "${CLAUDE_DESKTOP_BUNDLE:=/Applications/Claude.app}"

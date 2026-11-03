@@ -30,8 +30,11 @@ The engine (this repo, public) holds no personal data. Brewfiles, `defaults.conf
 ## Claude accounts
 - The CLI reads `CLAUDE_CONFIG_DIR`, and suffixes its Keychain entry with a hash of that directory. So each extra account is a directory, `~/.claude-<name>`, plus a generated `claude-<name>` wrapper (`lib/claude.sh`).
 - The accounts are not per profile: they're logins, so `macos/claude.conf` sits beside `orgs.conf`, and `macos claude add` edits it.
-- The Desktop app is out of scope. Its packaged build deletes `CLAUDE_USER_DATA_DIR` unless a signed developer token is present, and refuses `--user-data-dir`. Its own multi-account support sits behind a server-side flag. Working around that would mean defeating a deliberate protection.
-- The engine never deletes an account's directory. A wrapper is removed only when it carries the engine's marker line.
+- A `desktop` account also gets Claude Desktop. The packaged app ignores `CLAUDE_USER_DATA_DIR` but accepts Chromium's `--user-data-dir` (its reset-app-data code handles packaged builds started with it), so each account is a data folder, `~/Library/Application Support/Claude-<name>`.
+  - One generated `claude-desktop` command holds the logic; each `~/Applications/Claude <Label>.app` is a script bundle that runs it. Spotlight and the Dock find the bundles; the command is for the terminal.
+  - The app has no lock against two copies sharing a data folder: macOS prevents that, and `open -n` bypasses it. So `claude-desktop` finds a running copy by its command line (`ps`), then sends it a reopen event and activates it through AppKit (`osascript -l JavaScript`), which needs no Accessibility or Automation permission.
+  - The launcher copies the installed app's icon, and apply re-copies it when it changes.
+- The engine never deletes an account's directory or data folder. A wrapper, launcher or `claude-desktop` is removed only when it carries the engine's marker line.
 
 ## Bootstrap constraints
 - **No stdin:** under `curl | bash`, stdin is the pipe, so prompts read from `/dev/tty`. `MACOS_PROFILE=… MACOS_YES=1` runs the whole thing without prompts.

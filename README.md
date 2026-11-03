@@ -26,7 +26,7 @@ This repo is only the **engine**. It holds no personal data. Everything personal
       brave.json          Brave policies (merged across profiles)
       brave-extensions.conf  extensions installed in every Brave profile
   macos/orgs.conf         git identities (see Identity)
-  macos/claude.conf       extra Claude Code accounts, on every Mac (see Claude accounts)
+  macos/claude.conf       extra Claude accounts (CLI and Desktop), on every Mac (see Claude accounts)
   zsh/ git/ ssh/ …        Stow packages, each mirroring $HOME
 ```
 
@@ -76,7 +76,7 @@ macos hook        list | run <event>: your scripts at post-apply, post-update an
 macos defaults    apply | check
 macos identity    1Password SSH agent, git identities, commit signing
 macos brave       list | add | remove | adopt extensions for every Brave profile
-macos claude      list | add | remove extra Claude Code accounts (claude-<name>)
+macos claude      list | add | remove extra Claude accounts (claude-<name>, Claude Desktop launchers)
 macos doctor      Report what is actually true, plus pending manual steps
 macos update      Update everything: engine, dotfiles, migrations, apply, then upgrade
 macos uninstall   Unlink dotfiles, remove the engine (apps are left alone)
@@ -210,23 +210,38 @@ Any change is regenerated into the configuration profile and opened for approval
 
 ## Claude accounts
 
-The `claude` CLI holds one signed-in account. `macos claude` gives each extra account its own command, so they all stay signed in side by side. Plain `claude` stays your default account.
+The `claude` CLI and the Claude Desktop app each hold one signed-in account. `macos claude` gives each extra account its own command, and, if you want, its own copy of Claude Desktop, so they all stay signed in side by side. Plain `claude` and plain Claude Desktop stay your default account.
 
 ```sh
-macos claude                  # every account, and who each is signed in as
-macos claude add cuemby       # declare it and make claude-cuemby; then run it and sign in
-macos claude remove cuemby    # remove claude-cuemby (asks); its login and history stay
+macos claude                                # every account, who each is signed in as, and its Desktop
+macos claude add cuemby                     # declare it and make claude-cuemby; then run it and sign in
+macos claude add crosslake --desktop        # also a "Claude Crosslake" app; open it and sign in
+macos claude add styleorigin --desktop --label StyleOrigin   # the app is "Claude StyleOrigin"
+macos claude remove crosslake --desktop     # remove only its Desktop launcher (asks); its data stays
+macos claude remove cuemby                  # remove claude-cuemby (asks); its login and history stay
 ```
 
-- **Every Mac, not per profile:** the accounts live in `macos/claude.conf` in the dotfiles repo, one name per line. `add` and `remove` edit it for you. Commit it, and your other Macs follow on their next `macos update`.
+Opening a Desktop account:
+
+- **Spotlight or the Dock:** type `Claude Crosslake`, or drag it from `~/Applications` to the Dock.
+- **Terminal:** `claude-desktop crosslake`; plain `claude-desktop` is your default account.
+- If that account's copy is already running, it comes to the front instead of opening a second one.
+
+- **Every Mac, not per profile:** the accounts live in `macos/claude.conf` in the dotfiles repo, one per line: `<name> [desktop [<Label>]]`. `add` and `remove` edit it for you. Commit it, and your other Macs follow on their next `macos update`.
 - **How it works:**
   - `claude-<name>` runs `claude` with `CLAUDE_CONFIG_DIR=~/.claude-<name>`. That directory holds the account's history and `.claude.json`, and the CLI keeps its login in a separate Keychain entry.
   - Each account links your `~/.claude` `settings.json`, `CLAUDE.md`, `agents`, `commands`, `skills` and `keybindings.json`, so it behaves like your default one. A real file of its own in `~/.claude-<name>` is kept, as a per-account override.
-- **Data is never deleted:** removing an account removes only its command. Its login and history stay in `~/.claude-<name>` until you delete that directory.
-- **The Desktop app is not covered:**
-  - The released app ignores `CLAUDE_USER_DATA_DIR`, deleting it at startup, and refuses to start with `--user-data-dir`. A second, separately signed-in copy is deliberately not possible.
-  - The app includes its own multi-account support, switched on from Anthropic's side (and possibly off by an organization's policy).
-  - Until then, use claude.ai in a separate Brave profile for each account, or sign out and back in.
+- **How Desktop works:**
+  - Claude Desktop keeps its login, chats, settings and `claude_desktop_config.json` (MCP servers) in one data folder. `claude-desktop <name>` opens another copy of the app on `~/Library/Application Support/Claude-<name>`, with `--user-data-dir`. The app ignores the `CLAUDE_USER_DATA_DIR` variable, so the flag it is.
+  - The app itself doesn't stop a second copy from opening a data folder that is already in use, and two copies would overwrite each other's data. So `claude-desktop` looks for a running copy on that folder first, and brings it to the front.
+  - `~/Applications/Claude <Label>.app` is a small launcher that runs `claude-desktop <name>` and exits. It takes the icon of the installed Claude app.
+- **Living with several copies of Desktop:**
+  - Every running copy has the same Claude icon in the Dock and in Cmd-Tab; the window's account tells them apart.
+  - The regular Claude icon opens your default account while it's running. When only an extra account's copy is running, macOS may bring that copy up instead; `claude-desktop` (no name) always opens your default account.
+  - One update of `/Applications/Claude.app` covers every account. Each running copy picks it up when you restart it.
+  - Features that are one per Mac, such as a global keyboard shortcut, work only in the copy that claimed them first.
+  - This relies on `--user-data-dir`, which the app accepts but Anthropic doesn't document. If an update stops honoring it, a launcher would open a second copy of your default account instead: quit that copy, and remove the `desktop` lines until it's fixed.
+- **Data is never deleted:** removing an account removes only its command and launcher. Its login and history stay in `~/.claude-<name>` and `~/Library/Application Support/Claude-<name>` until you delete them.
 
 ## Identity
 

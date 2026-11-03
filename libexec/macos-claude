@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# macos:summary=List, add or remove extra Claude Code accounts (claude-<name>)
-# macos:usage=macos claude [list] | add <name> | remove <name> [--dry-run] [--yes]
+# macos:summary=List, add or remove extra Claude accounts (claude-<name>, claude-desktop <name>)
+# macos:usage=macos claude [list] | add <name> [--desktop [--label <Label>]] | remove <name> [--desktop] [--dry-run] [--yes]
 #
-#   list            every account and who its CLI is signed in as
+#   list            every account, who its CLI is signed in as, and its
+#                   Desktop launcher
 #   add <name>      declare an account in ~/.dotfiles/macos/claude.conf and
 #                   make its command, claude-<name>, now
+#     --desktop     also give it its own Claude Desktop: the launcher app
+#                   "Claude <Label>" (Spotlight, Dock) and claude-desktop <name>.
+#                   Works on an account that is already declared, too.
+#     --label <L>   the Desktop name after "Claude " (default: the name,
+#                   capitalized), e.g. --label StyleOrigin
 #   remove <name>   undeclare it and remove claude-<name>; its history stays
 #                   in ~/.claude-<name>
+#     --desktop     remove only its Desktop launcher; its Desktop data stays
+#                   in ~/Library/Application Support/Claude-<name>
 #
-# Plain `claude` is the default account. The accounts are the same on every
-# Mac: commit claude.conf, and the others pick it up on their next
-# `macos update`.
+# Plain `claude`, and plain Claude Desktop (or `claude-desktop`), are the
+# default account. The accounts are the same on every Mac: commit
+# claude.conf, and the others pick it up on their next `macos update`.
 
 # shellcheck source=lib/common.sh
 . "${MACOS_ROOT:=$(cd -- "$(dirname -- "$0")/.." && pwd -P)}/lib/common.sh"
@@ -23,10 +31,19 @@ unset _lib
 action="${1:-list}"
 [ $# -gt 0 ] && shift
 name=""
+desktop=0
+label=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -n | --dry-run) MACOS_DRY_RUN=1 ;;
     -y | --yes) MACOS_YES=1 ;;
+    --desktop) desktop=1 ;;
+    --label)
+      [ $# -gt 1 ] || die "--label needs a value, like --label StyleOrigin"
+      label="$2"
+      shift
+      ;;
+    --label=*) label="${1#--label=}" ;;
     -*) die "unknown option: $1 (see 'macos claude --help')" ;;
     *)
       [ -z "$name" ] || die "one account at a time (got '$name' and '$1')"
@@ -40,9 +57,14 @@ export MACOS_DRY_RUN MACOS_YES
 [ -d "$MACOS_DOTFILES/macos" ] || die "no dotfiles at $MACOS_DOTFILES; run 'macos bootstrap' first"
 conf="$(claude_conf)"
 names="$(claude_accounts)"
+desktops="$(claude_desktops)"
 
 # declared <name>
 declared() { grep -qxF -- "$1" <<<"$names"; }
+
+[ -z "$label" ] || [ "$desktop" = 1 ] || die "--label names a Desktop launcher; use it with --desktop"
+[ "$desktop" = 0 ] || [ "$action" = add ] || [ "$action" = remove ] || die "--desktop goes with add or remove"
+[ -z "$label" ] || [ "$action" = add ] || die "--label goes with add"
 
 # need_name <action>
 need_name() {
@@ -54,6 +76,19 @@ show() {
   local who
   who="$(claude_cli_account "$3")"
   printf '  %-12s %-20s %s\n' "$1" "$2" "${who:-not signed in}"
+}
+
+# rewrite <name> [<line>] — claude.conf, on stdout, with that account's line
+# replaced by <line> (keeping its comment), or dropped when there is none.
+rewrite() {
+  local drop=1
+  [ $# -gt 1 ] && drop=0
+  awk -v n="$1" -v l="${2:-}" -v drop="$drop" '
+    { k = $0; c = ""; i = index(k, "#"); if (i) { c = substr(k, i); k = substr(k, 1, i - 1) } }
+    { split(k, f, /[ \t]+/); key = (f[1] == "" ? f[2] : f[1]) }
+    key != n { print; next }
+    drop { next }
+    { print l (c == "" ? "" : "  " c) }' "$conf"
 }
 
 # converge <new conf> — write it to claude.conf, under the lock.
@@ -74,6 +109,14 @@ case "$action" in
     if [ -z "$names" ]; then
       say "No extra accounts. Add one with: macos claude add <name>"
     fi
+    if [ -n "$desktops" ]; then
+      echo
+      echo "  Claude Desktop (open from Spotlight, or with claude-desktop [name]):"
+      printf '  %-12s %s\n' default Claude
+      while IFS="$(printf '\t')" read -r n l; do
+        [ -n "$n" ] && printf '  %-12s %s\n' "$n" "Claude $l"
+      done <<<"$desktops"
+    fi
     drift="$(claude_accounts_check 2>/dev/null || true)"
     if [ -n "$drift" ]; then
       warn "not in place yet ('macos apply' fixes it):"
@@ -84,34 +127,63 @@ case "$action" in
     need_name add
     [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "an account name is lowercase letters, digits and dashes (like cuemby or side-project)"
     [ "$name" != default ] || die "'default' is plain claude; pick another name"
-    if declared "$name"; then
-      die "account '$name' is already declared in $conf"
+    [ "$name" != desktop ] || die "'desktop' is taken by the claude-desktop command; pick another name"
+    if [ -n "$label" ] && ! [[ "$label" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]*$ ]]; then
+      die "a Desktop label is letters, digits, spaces, dots and dashes (like StyleOrigin)"
     fi
+    line="$name"
+    [ "$desktop" = 1 ] && line="$name desktop${label:+ $label}"
     new="$(mktemp "${TMPDIR:-/tmp}/macos-claude.XXXXXX")"
     on_exit "rm -f '$new'"
-    if [ -f "$conf" ]; then
+    if declared "$name"; then
+      # An existing account can gain its Desktop (or a new label for it).
+      [ "$desktop" = 1 ] || die "account '$name' is already declared in $conf"
+      old="$(_claude_label "$desktops" "$name")"
+      if [ -n "$old" ] && { [ -z "$label" ] || [ "$label" = "$old" ]; }; then
+        die "account '$name' already has Claude Desktop (Claude $old)"
+      fi
+      rewrite "$name" "$line" >"$new"
+    elif [ -f "$conf" ]; then
       cat "$conf" >"$new"
+      printf '%s\n' "$line" >>"$new"
     else
-      printf '%s\n' "# Extra Claude Code accounts, one name per line: each gets its own" \
-        "# claude-<name> command and login. Add one with 'macos claude add <name>'." >"$new"
+      printf '%s\n' "# Extra Claude accounts, one per line: <name> [desktop [<Label>]]. Each gets" \
+        "# its own claude-<name> command and login; with \"desktop\", also its own" \
+        "# Claude Desktop. Add one with 'macos claude add <name> [--desktop]'." "$line" >"$new"
     fi
-    printf '%s\n' "$name" >>"$new"
+    # Validates the new file (a clashing label, say) before anything changes.
+    claude_accounts "$new" >/dev/null
     converge "$new"
     ok "declared the $name account in $conf"
     claude_accounts_apply "$new"
-    say "Next: run claude-$name and sign in with that account (it asks on first run, or use /login)."
+    if [ "$desktop" = 1 ]; then
+      label="$(_claude_label "$(claude_desktops "$new")" "$name")"
+      say "Next: open \"Claude $label\" from Spotlight (or run claude-desktop $name) and sign in with that account."
+    else
+      say "Next: run claude-$name and sign in with that account (it asks on first run, or use /login)."
+    fi
     say "Commit $conf so your other Macs get it too."
     ;;
   remove)
     need_name remove
     declared "$name" || die "no account '$name' in $conf"
-    dry_run || confirm "Remove claude-$name? Its login and history stay in $(claude_config_dir "$name")." ||
-      { skip "nothing changed"; exit 0; }
     new="$(mktemp "${TMPDIR:-/tmp}/macos-claude.XXXXXX")"
     on_exit "rm -f '$new'"
-    awk -v n="$name" '{ k = $0; sub(/#.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k) } k != n' "$conf" >"$new"
-    converge "$new"
-    ok "removed the $name account from $conf"
+    if [ "$desktop" = 1 ]; then
+      old="$(_claude_label "$desktops" "$name")"
+      [ -n "$old" ] || die "account '$name' has no Claude Desktop"
+      dry_run || confirm "Remove the Claude $old launcher? Its Desktop login and data stay in $(claude_desktop_dir "$name")." ||
+        { skip "nothing changed"; exit 0; }
+      rewrite "$name" "$name" >"$new"
+      converge "$new"
+      ok "removed the $name account's Claude Desktop from $conf"
+    else
+      dry_run || confirm "Remove claude-$name? Its login and history stay in $(claude_config_dir "$name")." ||
+        { skip "nothing changed"; exit 0; }
+      rewrite "$name" >"$new"
+      converge "$new"
+      ok "removed the $name account from $conf"
+    fi
     claude_accounts_apply "$new"
     say "Commit $conf so your other Macs drop it too."
     ;;

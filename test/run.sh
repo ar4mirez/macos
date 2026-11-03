@@ -2251,7 +2251,7 @@ claude_env() {
 t_claude_add() {
   claude_env
   "$M" claude add personal >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
-  grep -qx 'personal' "$CC" && grep -q '^# Extra Claude Code accounts' "$CC" || { cat "$CC"; return 1; }
+  grep -qx 'personal' "$CC" && grep -q '^# Extra Claude accounts' "$CC" || { cat "$CC"; return 1; }
   [ -x "$CW" ] && grep -q 'CLAUDE_CONFIG_DIR="$HOME/.claude-personal"' "$CW" || { cat "$CW"; return 1; }
   [ "$(readlink "$CH/settings.json")" = "$HOME/.claude/settings.json" ] &&
     [ "$(readlink "$CH/skills")" = "$HOME/.claude/skills" ] &&
@@ -2379,7 +2379,198 @@ t_claude_uninstall() {
 }
 check "uninstall removes the claude-<name> commands, keeping each account's history" t_claude_uninstall
 
-rm -rf "$HOME/.local/bin" "$HOME"/.claude-*
+desktop_env() {
+  claude_env
+  export CLAUDE_DESKTOP_BUNDLE="$SANDBOX/Claude.app"
+  rm -rf "$CLAUDE_DESKTOP_BUNDLE" && mkdir -p "$CLAUDE_DESKTOP_BUNDLE/Contents/Resources"
+  plutil -create xml1 "$CLAUDE_DESKTOP_BUNDLE/Contents/Info.plist"
+  plutil -insert CFBundleIconFile -string electron "$CLAUDE_DESKTOP_BUNDLE/Contents/Info.plist"
+  echo icon-v1 >"$CLAUDE_DESKTOP_BUNDLE/Contents/Resources/electron.icns"
+  CX="$HOME/Applications/Claude Crosslake.app"
+  CXD="$HOME/Library/Application Support/Claude-crosslake"
+  CD="$HOME/.local/bin/claude-desktop"
+}
+
+t_claude_desktop_add() {
+  desktop_env
+  "$M" claude add crosslake --desktop >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qx 'crosslake desktop' "$CC" && [ -x "$HOME/.local/bin/claude-crosslake" ] || { cat "$CC"; return 1; }
+  plutil -lint "$CX/Contents/Info.plist" >/dev/null &&
+    [ "$(plutil -extract CFBundleName raw "$CX/Contents/Info.plist")" = "Claude Crosslake" ] &&
+    [ "$(plutil -extract CFBundleExecutable raw "$CX/Contents/Info.plist")" = claude-desktop ] &&
+    [ -x "$CX/Contents/MacOS/claude-desktop" ] && [ "$(cat "$CX/Contents/Resources/claude.icns")" = icon-v1 ] || return 1
+  [ -x "$CD" ] && [ -d "$CXD" ] && [ "$(stat -f %Lp "$CXD")" = 700 ] || return 1
+  grep -q 'Next: open "Claude Crosslake" from Spotlight (or run claude-desktop crosslake)' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  "$M" claude add styleorigin --desktop --label StyleOrigin >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qx 'styleorigin desktop StyleOrigin' "$CC" && [ -d "$HOME/Applications/Claude StyleOrigin.app" ] || { cat "$SANDBOX/o"; return 1; }
+  # An account that is already declared gains its Desktop, keeping its comment.
+  printf 'personal   # me\n' >>"$CC"
+  "$M" claude add personal --desktop >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qx 'personal desktop  # me' "$CC" && [ -d "$HOME/Applications/Claude Personal.app" ] || { cat "$CC"; return 1; }
+  "$M" claude add personal --desktop >"$SANDBOX/o" 2>&1 && return 1
+  grep -q "already has Claude Desktop (Claude Personal)" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  "$M" claude add personal >"$SANDBOX/o" 2>&1 && return 1
+  grep -q "already declared" "$SANDBOX/o"
+}
+check "claude add --desktop makes a launcher app, claude-desktop and a data folder" t_claude_desktop_add
+
+t_claude_desktop_invalid() {
+  desktop_env
+  "$M" claude add desktop >"$SANDBOX/o" 2>&1 && return 1
+  grep -q "'desktop' is taken by the claude-desktop command" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  "$M" claude add acme --label Acme >"$SANDBOX/o" 2>&1 && return 1
+  grep -q -- "--label names a Desktop launcher; use it with --desktop" "$SANDBOX/o" || return 1
+  "$M" claude add acme --desktop --label 'A/B' >"$SANDBOX/o" 2>&1 && return 1
+  grep -q 'a Desktop label is letters' "$SANDBOX/o" && [ ! -e "$CC" ] || return 1
+  "$M" claude add crosslake --desktop >/dev/null 2>&1 || return 1
+  # A second account may not take the same launcher.
+  "$M" claude add other --desktop --label Crosslake >"$SANDBOX/o" 2>&1 && return 1
+  grep -q 'Desktop label Crosslake is used twice' "$SANDBOX/o" && ! grep -q '^other' "$CC" || { cat "$SANDBOX/o"; return 1; }
+  printf 'a laptop\n' >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 && return 1
+  grep -q 'after the name, only "desktop" and a label may follow: a laptop' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude add --desktop refuses bad names, labels and clashing launchers" t_claude_desktop_invalid
+
+# fake_ps <args line...> — a ps on PATH that lists only these processes.
+fake_ps() {
+  mkdir -p "$SANDBOX/psbin"
+  {
+    echo '#!/bin/sh'
+    local i=100 line
+    for line in "$@"; do
+      printf "echo '%s %s'\n" "$i" "$line"
+      i=$((i + 1))
+    done
+  } >"$SANDBOX/psbin/ps"
+  chmod +x "$SANDBOX/psbin/ps"
+  export PATH="$SANDBOX/psbin:$PATH"
+}
+
+t_claude_desktop_command() {
+  desktop_env
+  "$M" claude add crosslake --desktop >/dev/null 2>&1 && "$M" claude add styleorigin --desktop --label StyleOrigin >/dev/null 2>&1 || return 1
+  : >"$STUB_LOG"
+  # Not running: a new copy on the account's data folder. The real ps, so
+  # the lookup can't mistake itself (its own arguments) for a running copy.
+  "$CD" crosslake || return 1
+  grep -qxF "open -n -b com.anthropic.claudefordesktop --args --user-data-dir=$CXD" "$STUB_LOG" || { cat "$STUB_LOG"; return 1; }
+  # The launcher app does the same.
+  : >"$STUB_LOG"
+  "$CX/Contents/MacOS/claude-desktop" || return 1
+  grep -qxF "open -n -b com.anthropic.claudefordesktop --args --user-data-dir=$CXD" "$STUB_LOG" || { cat "$STUB_LOG"; return 1; }
+  fake_ps "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=$HOME/Library/Application Support/Claude-styleorigin"
+  # Running: brought to the front, never a second copy on the same folder.
+  : >"$STUB_LOG"
+  "$CD" styleorigin || return 1
+  grep -q '^osascript -l JavaScript -e function run' "$STUB_LOG" && grep -qx '  } 100' "$STUB_LOG" && ! grep -q '^open' "$STUB_LOG" || { cat "$STUB_LOG"; return 1; }
+  # No name: the default account, which a helper or another account's copy
+  # doesn't count as.
+  fake_ps "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=$CXD" \
+    "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper --type=gpu-process"
+  : >"$STUB_LOG"
+  "$CD" || return 1
+  grep -qx 'open -n -b com.anthropic.claudefordesktop' "$STUB_LOG" || { cat "$STUB_LOG"; return 1; }
+  fake_ps "/Applications/Claude.app/Contents/MacOS/Claude"
+  : >"$STUB_LOG"
+  "$CD" default && grep -qx '  } 100' "$STUB_LOG" && ! grep -q '^open' "$STUB_LOG" || { cat "$STUB_LOG"; return 1; }
+  "$CD" nope 2>"$SANDBOX/o"
+  [ $? = 2 ] && grep -q "no Desktop account 'nope' (have: crosslake styleorigin" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  "$CD" --help | grep -q 'claude-desktop \[name\]'
+}
+check "claude-desktop opens an account's copy, or brings a running one to the front" t_claude_desktop_command
+
+t_claude_desktop_quiet() {
+  desktop_env
+  printf 'crosslake desktop\npersonal\n' >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -q 'ok Claude account crosslake: claude-crosslake, .*; Desktop: Claude Crosslake' "$SANDBOX/o" && [ -d "$CX" ] || { cat "$SANDBOX/o"; return 1; }
+  "$M" apply >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ "$(grep -c '^ ok ' "$SANDBOX/o")" -eq 1 ] || { cat "$SANDBOX/o"; return 1; }
+  # A Claude update with a new icon reaches the launcher.
+  echo icon-v2 >"$CLAUDE_DESKTOP_BUNDLE/Contents/Resources/electron.icns"
+  "$M" apply >/dev/null 2>&1 && [ "$(cat "$CX/Contents/Resources/claude.icns")" = icon-v2 ] || return 1
+  # A new label replaces the launcher; the data folder stays.
+  printf 'crosslake desktop Cross Lake\npersonal\n' >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -e "$CX" ] && [ -d "$HOME/Applications/Claude Cross Lake.app" ] && [ -d "$CXD" ] || { cat "$SANDBOX/o"; return 1; }
+  # Without "desktop", the launcher and claude-desktop go; the data stays.
+  printf 'crosslake\npersonal\n' >"$CC"
+  "$M" apply >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -e "$HOME/Applications/Claude Cross Lake.app" ] && [ ! -e "$CD" ] && [ -d "$CXD" ] &&
+    [ -x "$HOME/.local/bin/claude-crosslake" ] && grep -q "Claude Desktop data stays in $CXD" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+}
+check "apply converges Desktop launchers: quiet on rerun, follows labels and the icon" t_claude_desktop_quiet
+
+t_claude_desktop_remove() {
+  desktop_env
+  "$M" claude add crosslake --desktop >/dev/null 2>&1 && "$M" claude add personal --desktop >/dev/null 2>&1 || return 1
+  "$M" claude remove crosslake --desktop --yes >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qx 'crosslake' "$CC" && [ ! -e "$CX" ] && [ -d "$CXD" ] && [ -x "$HOME/.local/bin/claude-crosslake" ] &&
+    [ -x "$CD" ] || { cat "$SANDBOX/o"; return 1; }
+  "$M" claude remove crosslake --desktop --yes >"$SANDBOX/o" 2>&1 && return 1
+  grep -q "account 'crosslake' has no Claude Desktop" "$SANDBOX/o" || return 1
+  # Removing the whole account takes its launcher too.
+  "$M" claude remove personal --yes >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -e "$HOME/Applications/Claude Personal.app" ] && [ ! -e "$CD" ] && ! grep -q personal "$CC" || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude remove --desktop drops only the launcher; remove drops both, never data" t_claude_desktop_remove
+
+t_claude_desktop_foreign() {
+  desktop_env
+  mkdir -p "$CX/Contents/MacOS" "$HOME/.local/bin"
+  echo mine >"$CX/Contents/MacOS/claude-desktop"
+  echo mine >"$CD"
+  "$M" claude add crosslake --desktop >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ "$(cat "$CX/Contents/MacOS/claude-desktop")" = mine ] && [ "$(cat "$CD")" = mine ] && [ ! -e "$CX/Contents/Info.plist" ] &&
+    grep -q "$CX exists and macos didn't make it" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  "$M" claude >"$SANDBOX/o" 2>&1
+  grep -q "$CX is in the way of the Claude Crosslake launcher" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  : >"$CC"
+  "$M" apply >/dev/null 2>&1 && [ -d "$CX" ] && [ -f "$CD" ]
+}
+check "Desktop launchers never replace or remove apps and commands macos didn't make" t_claude_desktop_foreign
+
+t_claude_desktop_dry_run() {
+  desktop_env
+  "$M" claude add crosslake --desktop --dry-run >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -e "$CC" ] && [ ! -e "$CX" ] && [ ! -e "$CD" ] && [ ! -e "$CXD" ] &&
+    grep -q "would write $CX/Contents/Info.plist" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude add --desktop --dry-run changes nothing" t_claude_desktop_dry_run
+
+t_claude_desktop_report() {
+  desktop_env
+  doctor_env
+  "$M" claude add crosslake --desktop >/dev/null 2>&1 || return 1
+  "$M" claude list >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -qE '^  default +Claude$' "$SANDBOX/o" && grep -qE '^  crosslake +Claude Crosslake$' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  ( "$M" doctor >"$SANDBOX/o" 2>&1 ) || { cat "$SANDBOX/o"; return 1; }
+  grep -q 'ok    Claude Crosslake: claude-desktop crosslake' "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  rm -rf "$CX"
+  ( "$M" doctor >"$SANDBOX/o" 2>&1 ) || { cat "$SANDBOX/o"; return 1; }
+  grep -q "warn  Claude Crosslake launcher missing or outdated ('macos apply' fixes it)" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+  # Without the app, apply and doctor say so.
+  rm -rf "$CLAUDE_DESKTOP_BUNDLE"
+  "$M" apply >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -q "Claude Desktop isn't installed at $CLAUDE_DESKTOP_BUNDLE" "$SANDBOX/o" && [ -x "$CX/Contents/MacOS/claude-desktop" ] || { cat "$SANDBOX/o"; return 1; }
+  ( "$M" doctor >"$SANDBOX/o" 2>&1 ) || { cat "$SANDBOX/o"; return 1; }
+  grep -q "warn  Claude Desktop isn't installed" "$SANDBOX/o" || { cat "$SANDBOX/o"; return 1; }
+}
+check "claude list and doctor show each Desktop launcher, and a missing app" t_claude_desktop_report
+
+t_claude_desktop_uninstall() {
+  desktop_env
+  local copy="$SANDBOX/engine-copy4"
+  rm -rf "$copy" && cp -R "$ROOT" "$copy" && copy="$(cd "$copy" && pwd -P)"
+  "$M" claude add crosslake --desktop >/dev/null 2>&1 || return 1
+  MACOS_INSTALL_DIR="$copy" "$copy/bin/macos" uninstall --yes >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  [ ! -e "$CX" ] && [ ! -e "$CD" ] && [ -d "$CXD" ] || { cat "$SANDBOX/o"; return 1; }
+}
+check "uninstall removes the Desktop launchers and claude-desktop, keeping their data" t_claude_desktop_uninstall
+
+rm -rf "$HOME/.local/bin" "$HOME"/.claude-* "$HOME/Applications" "$HOME/Library/Application Support"/Claude-*
+unset CLAUDE_DESKTOP_BUNDLE
 
 # ---------------------------------------------------------------------------
 section "dev mode"

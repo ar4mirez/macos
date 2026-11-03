@@ -1,19 +1,27 @@
 # shellcheck shell=bash
-# Extra Claude Code (CLI) accounts, side by side with the default one. The
-# claude CLI holds one signed-in account per config directory: with
-# CLAUDE_CONFIG_DIR set, its settings, history and .claude.json live there,
-# and its Keychain entry is suffixed with a hash of the directory. So each
-# account is a directory, ~/.claude-<name>, and a wrapper command,
+# Extra Claude accounts, side by side with the default one.
+#
+# Claude Code (CLI): it holds one signed-in account per config directory.
+# With CLAUDE_CONFIG_DIR set, its settings, history and .claude.json live
+# there, and its Keychain entry is suffixed with a hash of the directory. So
+# each account is a directory, ~/.claude-<name>, and a wrapper command,
 # ~/.local/bin/claude-<name>, that points claude at it. Plain `claude` stays
 # the default account, in ~/.claude.
 #
-# The Desktop app can't do this: the released app deletes
-# CLAUDE_USER_DATA_DIR at startup and refuses --user-data-dir, and ships its
-# own multi-account support behind a server-side flag.
+# Claude Desktop, for accounts marked "desktop": the app holds one signed-in
+# account per data folder, which --user-data-dir chooses (the packaged app
+# ignores CLAUDE_USER_DATA_DIR). Each such account is a data folder,
+# ~/Library/Application Support/Claude-<name>, opened by `claude-desktop
+# <name>` or a launcher app, ~/Applications/Claude <Label>.app, that Spotlight
+# and the Dock can find. The app doesn't stop a second copy from opening the
+# same folder (macOS does, but `open -n` gets around it), so claude-desktop
+# brings a running copy to the front instead of starting another.
 #
-# Accounts are declared in $MACOS_DOTFILES/macos/claude.conf, one name per
-# line, for every Mac and not per profile. The engine never deletes an
-# account's directory: it holds that account's history.
+# Accounts are declared in $MACOS_DOTFILES/macos/claude.conf, one per line,
+# for every Mac and not per profile:
+#   <name> [desktop [<Label>]]
+# The engine never deletes an account's directory or data folder: they hold
+# that account's history.
 # bash-3.2-safe. Requires lib/common.sh and lib/run.sh.
 
 CLAUDE_MARKER='# macos:claude-account='
@@ -21,24 +29,53 @@ CLAUDE_MARKER='# macos:claude-account='
 # file of its own): settings and instructions, not logins or history.
 CLAUDE_SHARED="settings.json CLAUDE.md agents commands skills keybindings.json"
 
+CLAUDE_DESKTOP_MARKER='# macos:claude-desktop='
+CLAUDE_DESKTOP_CMD_MARKER='# macos:claude-desktop-command'
+CLAUDE_DESKTOP_ID=com.anthropic.claudefordesktop
+
 claude_conf() { printf '%s\n' "$MACOS_DOTFILES/macos/claude.conf"; }
 claude_config_dir() { printf '%s\n' "$HOME/.claude-$1"; }
 claude_wrapper() { printf '%s\n' "$HOME/.local/bin/claude-$1"; }
+claude_desktop_dir() { printf '%s\n' "$HOME/Library/Application Support/Claude-$1"; }
+claude_desktop_app() { printf '%s\n' "$HOME/Applications/Claude $1.app"; } # <Label>
+claude_desktop_cmd() { printf '%s\n' "$HOME/.local/bin/claude-desktop"; }
 
-# claude_accounts [file] — the validated account names, in file order.
-claude_accounts() {
-  local f="${1:-$(claude_conf)}"
+# _claude_parse <mode> [file] — validate claude.conf, then print, in file
+# order, every account name (mode "names") or "<name><TAB><Label>" for each
+# Desktop account (mode "desktop").
+_claude_parse() {
+  local f="${2:-$(claude_conf)}"
   [ -f "$f" ] || return 0
-  awk '
+  awk -v mode="$1" '
     function err(msg) { printf "%s:%d: %s\n", FILENAME, FNR, msg > "/dev/stderr"; bad = 1 }
     { sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
     $0 == "" { next }
-    $0 !~ /^[a-z0-9][a-z0-9-]*$/ { err("an account name is lowercase letters, digits and dashes: " $0); next }
-    $0 == "default" { err("\"default\" is plain claude; pick another name"); next }
-    $0 in seen { err("account " $0 " is declared twice"); next }
-    { seen[$0] = 1; print }
+    {
+      name = $1; kind = $2; label = $0
+      sub(/^[^ \t]+[ \t]*/, "", label); sub(/^[^ \t]+[ \t]*/, "", label)
+    }
+    name !~ /^[a-z0-9][a-z0-9-]*$/ { err("an account name is lowercase letters, digits and dashes: " name); next }
+    name == "default" { err("\"default\" is plain claude; pick another name"); next }
+    name == "desktop" { err("\"desktop\" is taken by the claude-desktop command; pick another name"); next }
+    kind != "" && kind != "desktop" { err("after the name, only \"desktop\" and a label may follow: " $0); next }
+    label != "" && label !~ /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/ { err("a Desktop label is letters, digits, spaces, dots and dashes: " label); next }
+    name in seen { err("account " name " is declared twice"); next }
+    { seen[name] = 1 }
+    kind == "desktop" {
+      if (label == "") label = toupper(substr(name, 1, 1)) substr(name, 2)
+      if (label in labels) { err("Desktop label " label " is used twice"); next }
+      labels[label] = 1
+    }
+    mode == "names" { print name }
+    mode == "desktop" && kind == "desktop" { print name "\t" label }
     END { exit bad }' "$f" || die "invalid line(s) in $f"
 }
+
+# claude_accounts [file] — the validated account names, in file order.
+claude_accounts() { _claude_parse names "${1:-}"; }
+
+# claude_desktops [file] — "<name><TAB><Label>" for each Desktop account.
+claude_desktops() { _claude_parse desktop "${1:-}"; }
 
 _claude_wrapper_script() { # <name>
   printf '#!/bin/sh\n%s%s\n' "$CLAUDE_MARKER" "$1"
@@ -117,36 +154,263 @@ $(claude_managed)
 EOF
 }
 
+# --- Claude Desktop -------------------------------------------------------
+
+# _claude_desktop_cmd_script <desktops> — the claude-desktop command, for the
+# "<name><TAB><Label>" lines of claude_desktops.
+_claude_desktop_cmd_script() {
+  local names cases
+  names="$(cut -f1 <<<"$1" | tr '\n' ' ' | sed 's/ *$//')"
+  cases="$(tr ' ' '|' <<<"$names" | sed 's/|/ | /g')"
+  cat <<EOF
+#!/bin/sh
+$CLAUDE_DESKTOP_CMD_MARKER
+# Claude Desktop, signed in as one of your accounts. Generated by \`macos apply\`
+# from claude.conf: each account has its own data folder. A copy that is
+# already running comes to the front instead: two copies on one data folder
+# would overwrite each other's data.
+# usage: claude-desktop [name]    (no name: your default account; names: $names)
+case "\${1:-}" in
+  "" | default) dir="" ;;
+  $cases) dir="\$HOME/Library/Application Support/Claude-\$1" ;;
+  -h | --help) sed -n 's/^# usage: //p' "\$0"; exit 0 ;;
+  *) echo "claude-desktop: no Desktop account '\$1' (have: $names; see 'macos claude')" >&2; exit 2 ;;
+esac
+
+want="/Contents/MacOS/Claude\${dir:+ --user-data-dir=\$dir}"
+# ps first, then awk: an awk running alongside ps would match itself, as its
+# own arguments end with \$want.
+procs="\$(ps -axo pid=,args=)"
+pid="\$(printf '%s\\n' "\$procs" | awk -v w="\$want" '
+  { p = \$1; sub(/^ *[0-9]+ /, "") }
+  length(\$0) >= length(w) && substr(\$0, length(\$0) - length(w) + 1) == w { print p; exit }')"
+if [ -n "\$pid" ]; then
+  # A reopen event (what a Dock click sends) shows a window if all are
+  # closed; then the copy comes to the front.
+  exec osascript -l JavaScript -e 'function run(argv) {
+    ObjC.import("AppKit");
+    var pid = Number(argv[0]);
+    var target = \$.NSAppleEventDescriptor.descriptorWithProcessIdentifier(pid);
+    \$.NSAppleEventDescriptor.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+      0x61657674, 0x72617070, target, -1, 0).sendEventWithOptionsTimeoutError(1, 5, null);
+    var app = \$.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+    if (!app.isNil()) app.activateWithOptions(\$.NSApplicationActivateAllWindows);
+    return "";
+  }' "\$pid" >/dev/null
+fi
+if [ -z "\$dir" ]; then
+  exec open -n -b $CLAUDE_DESKTOP_ID
+fi
+mkdir -p "\$dir" && chmod 700 "\$dir"
+exec open -n -b $CLAUDE_DESKTOP_ID --args --user-data-dir="\$dir"
+EOF
+}
+
+# _claude_desktop_launcher <name> — the launcher app's executable.
+_claude_desktop_launcher() {
+  printf '#!/bin/sh\n%s%s\n' "$CLAUDE_DESKTOP_MARKER" "$1"
+  printf "# Claude Desktop, signed in as the '%s' account. Generated by \`macos apply\`.\n" "$1"
+  # shellcheck disable=SC2016 # expanded when the launcher runs
+  printf 'exec "$HOME/.local/bin/claude-desktop" %s\n' "$1"
+}
+
+# _claude_desktop_plist <name> <Label> — the launcher app's Info.plist. It
+# has no Dock icon of its own (LSUIElement): it opens Claude and exits.
+_claude_desktop_plist() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Claude $2</string>
+	<key>CFBundleExecutable</key>
+	<string>claude-desktop</string>
+	<key>CFBundleIconFile</key>
+	<string>claude.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.ar4mirez.macos.claude-desktop.$1</string>
+	<key>CFBundleName</key>
+	<string>Claude $2</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>LSUIElement</key>
+	<true/>
+</dict>
+</plist>
+EOF
+}
+
+# claude_desktop_icon — the installed Claude app's icon file, or nothing.
+claude_desktop_icon() {
+  local icon
+  icon="$(plutil -extract CFBundleIconFile raw "$CLAUDE_DESKTOP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
+  [ -n "$icon" ] || return 0
+  case "$icon" in *.icns) ;; *) icon="$icon.icns" ;; esac
+  [ -f "$CLAUDE_DESKTOP_BUNDLE/Contents/Resources/$icon" ] &&
+    printf '%s\n' "$CLAUDE_DESKTOP_BUNDLE/Contents/Resources/$icon"
+  return 0
+}
+
+# _claude_desktop_managed <app> — a launcher this engine made? Prints its
+# account name.
+_claude_desktop_managed() {
+  local exe="$1/Contents/MacOS/claude-desktop"
+  [ -f "$exe" ] && sed -n "s/^$CLAUDE_DESKTOP_MARKER//p" "$exe" | grep .
+}
+
+# claude_desktop_managed — "<name><TAB><app>" for every launcher this
+# engine made.
+claude_desktop_managed() {
+  local app name
+  for app in "$HOME/Applications"/*.app; do
+    name="$(_claude_desktop_managed "$app")" && printf '%s\t%s\n' "$name" "$app"
+  done
+  return 0
+}
+
+# _claude_desktop_command <desktops> — converge the claude-desktop command.
+_claude_desktop_command() {
+  local c
+  c="$(claude_desktop_cmd)"
+  if [ -e "$c" ] && ! grep -q "^$CLAUDE_DESKTOP_CMD_MARKER" "$c"; then
+    if [ "${_CLAUDE_CHECK:-0}" = 1 ]; then
+      printf 'drift %s is in the way of the claude-desktop command\n' "$c"
+    else
+      warn "$c exists and macos didn't make it; not replacing it"
+    fi
+  elif { [ "$(cat "$c" 2>/dev/null)" != "$(_claude_desktop_cmd_script "$1")" ] || [ ! -x "$c" ]; } &&
+    _claude_fix "claude-desktop missing or outdated"; then
+    _claude_desktop_cmd_script "$1" | write_file "$c"
+    run chmod 755 "$c"
+  fi
+}
+
+# _claude_desktop <name> <Label> — converge one account's launcher app and
+# data folder.
+_claude_desktop() {
+  local name="$1" label="$2" app dir icon
+  app="$(claude_desktop_app "$label")"
+  if [ -e "$app" ] && ! _claude_desktop_managed "$app" >/dev/null; then
+    if [ "${_CLAUDE_CHECK:-0}" = 1 ]; then
+      printf 'drift %s is in the way of the Claude %s launcher\n' "$app" "$label"
+    else
+      warn "$app exists and macos didn't make it; not replacing it"
+    fi
+  else
+    if [ "$(cat "$app/Contents/Info.plist" 2>/dev/null)" != "$(_claude_desktop_plist "$name" "$label")" ] &&
+      _claude_fix "Claude $label launcher missing or outdated"; then
+      _claude_desktop_plist "$name" "$label" | write_file "$app/Contents/Info.plist"
+    fi
+    if { [ "$(cat "$app/Contents/MacOS/claude-desktop" 2>/dev/null)" != "$(_claude_desktop_launcher "$name")" ] ||
+      [ ! -x "$app/Contents/MacOS/claude-desktop" ]; } && _claude_fix "Claude $label launcher missing or outdated"; then
+      _claude_desktop_launcher "$name" | write_file "$app/Contents/MacOS/claude-desktop"
+      run chmod 755 "$app/Contents/MacOS/claude-desktop"
+    fi
+    # The icon follows the installed app, so a Claude update that changes
+    # it is picked up by the next apply.
+    icon="$(claude_desktop_icon)"
+    if [ -n "$icon" ] && ! cmp -s "$icon" "$app/Contents/Resources/claude.icns" &&
+      _claude_fix "Claude $label launcher icon missing or outdated"; then
+      run mkdir -p "$app/Contents/Resources"
+      run cp "$icon" "$app/Contents/Resources/claude.icns"
+    fi
+  fi
+
+  dir="$(claude_desktop_dir "$name")"
+  if [ ! -d "$dir" ] && _claude_fix "$dir missing"; then
+    run mkdir -p "$dir"
+    run chmod 700 "$dir"
+  fi
+}
+
+# _claude_desktop_prune <desktops> — remove launchers no line declares (or
+# whose label changed), and claude-desktop when no account uses Desktop. The
+# data folders stay: deleting one would lose that account's login and data.
+_claude_desktop_prune() {
+  local desktops="$1" name app label c
+  while IFS="$(printf '\t')" read -r name app; do
+    [ -n "$name" ] || continue
+    label="$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' <<<"$desktops")"
+    [ -n "$label" ] && [ "$app" = "$(claude_desktop_app "$label")" ] && continue
+    _claude_fix "$app is no longer declared" || continue
+    run rm -rf "$app"
+    ok "removed ${app##*/}"
+    [ -n "$label" ] || say "The $name account's Claude Desktop data stays in $(claude_desktop_dir "$name"); delete it to forget it."
+  done <<EOF
+$(claude_desktop_managed)
+EOF
+  c="$(claude_desktop_cmd)"
+  if [ -z "$desktops" ] && [ -f "$c" ] && grep -q "^$CLAUDE_DESKTOP_CMD_MARKER" "$c" &&
+    _claude_fix "$c is no longer needed"; then
+    run rm -f "$c"
+    ok "removed claude-desktop"
+  fi
+}
+
+# --- Both -----------------------------------------------------------------
+
+# _claude_label <desktops> <name> — the account's Desktop label, or nothing.
+_claude_label() { awk -F'\t' -v n="$2" '$1 == n { print $2 }' <<<"$1"; }
+
 # claude_accounts_apply [file] — converge every declared account, then
 # remove what is no longer declared. [file] stands in for claude.conf (so
 # `macos claude add --dry-run` can show what the new file would do).
 claude_accounts_apply() {
-  local names name
+  local names desktops name label what
   names="$(claude_accounts "${1:-}")" || exit 1
+  desktops="$(claude_desktops "${1:-}")"
+  if [ -n "$desktops" ]; then
+    [ -d "$CLAUDE_DESKTOP_BUNDLE" ] ||
+      warn "Claude Desktop isn't installed at $CLAUDE_DESKTOP_BUNDLE; its launchers open nothing until it is"
+    _CLAUDE_CHANGED=0
+    _claude_desktop_command "$desktops"
+    [ "$_CLAUDE_CHANGED" = 1 ] && ok "claude-desktop [name] opens Claude Desktop as an account"
+  fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     _CLAUDE_CHANGED=0
     _claude_account "$name"
+    what="claude-$name, $(claude_config_dir "$name")"
+    label="$(_claude_label "$desktops" "$name")"
+    if [ -n "$label" ]; then
+      _claude_desktop "$name" "$label"
+      what="$what; Desktop: Claude $label, $(claude_desktop_dir "$name")"
+    fi
     if [ "$_CLAUDE_CHANGED" = 1 ]; then
-      ok "Claude account $name: claude-$name, $(claude_config_dir "$name")"
+      ok "Claude account $name: $what"
     else
       skip "Claude account $name up to date"
     fi
   done <<<"$names"
   _claude_prune "$names"
+  _claude_desktop_prune "$desktops"
 }
 
 # claude_accounts_check — "drift <what>" lines; empty when all is in place.
 claude_accounts_check() {
-  local names name
+  local names desktops name label
   names="$(claude_accounts)" || exit 1
+  desktops="$(claude_desktops)"
   _CLAUDE_CHECK=1
+  [ -n "$desktops" ] && _claude_desktop_command "$desktops"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     _claude_account "$name"
+    label="$(_claude_label "$desktops" "$name")"
+    [ -n "$label" ] && _claude_desktop "$name" "$label"
   done <<<"$names"
   _claude_prune "$names"
+  _claude_desktop_prune "$desktops"
   _CLAUDE_CHECK=0
+}
+
+# claude_has_managed — anything this engine made for Claude accounts?
+claude_has_managed() {
+  [ -n "$(claude_managed)" ] || [ -n "$(claude_desktop_managed)" ] ||
+    grep -qs "^$CLAUDE_DESKTOP_CMD_MARKER" "$(claude_desktop_cmd)"
 }
 
 # claude_cli_account <config dir> — "email (organization)" the CLI there is

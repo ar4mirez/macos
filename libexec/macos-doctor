@@ -170,6 +170,7 @@ if ! claude_err="$( (claude_accounts >/dev/null) 2>&1)"; then
   bad "invalid claude.conf: $(grep -v '^ *x ' <<<"$claude_err" | head -n 3 | words)"
 else
   claude_names="$(claude_accounts)"
+  claude_desktops="$(claude_desktops)"
   claude_drift="$(claude_accounts_check 2>/dev/null || true)"
   if [ -n "$claude_names" ] || [ -n "$claude_drift" ]; then
     section "Claude accounts"
@@ -177,7 +178,12 @@ else
       [ -n "$_n" ] || continue
       _who="$(claude_cli_account "$(claude_config_dir "$_n")")"
       good "claude-$_n: ${_who:-not signed in yet}"
+      _l="$(_claude_label "$claude_desktops" "$_n")"
+      [ -z "$_l" ] || good "Claude $_l: claude-desktop $_n"
     done <<<"$claude_names"
+    if [ -n "$claude_desktops" ] && [ ! -d "$CLAUDE_DESKTOP_BUNDLE" ]; then
+      meh "Claude Desktop isn't installed at $CLAUDE_DESKTOP_BUNDLE, so the Desktop launchers open nothing"
+    fi
     while IFS= read -r _d; do
       [ -n "$_d" ] && meh "${_d#drift } ('macos apply' fixes it)"
     done <<<"$claude_drift"

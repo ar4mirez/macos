@@ -76,7 +76,7 @@ system_apply
 login_agent_apply
 
 claude_names="$(claude_accounts)"
-if [ -n "$claude_names" ] || [ -n "$(claude_managed)" ]; then
+if [ -n "$claude_names" ] || claude_has_managed; then
   step "Claude accounts"
   claude_accounts_apply
 fi
