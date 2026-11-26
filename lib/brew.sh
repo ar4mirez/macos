@@ -88,9 +88,70 @@ brew_missing() {
     awk '{ $1 = tolower($1); print }'
 }
 
+# brew_casks <Brewfile> — the cask names it declares.
+brew_casks() {
+  sed -n 's/^cask "\([^"]*\)".*/\1/p' "$1"
+}
+
+# brew_sudo_casks <cask>... — those whose installer is a .pkg (or another
+# installer), which macOS only runs with an administrator password.
+brew_sudo_casks() {
+  [ $# -gt 0 ] || return 0
+  { brew info --cask --json=v2 "$@" 2>/dev/null || true; } |
+    jq -r '.casks[] | select(any(.artifacts[]; type == "object" and (has("pkg") or has("installer")))) | .token' 2>/dev/null || true
+}
+
+# brew_without <in> <out> <cask>... — copy a Brewfile, leaving those casks out.
+brew_without() {
+  local in="$1" out="$2"
+  shift 2
+  awk -v drop=" $* " '
+    match($0, /^cask "[^"]+"/) && index(drop, " " substr($0, 7, RLENGTH - 7) " ") { next }
+    { print }
+  ' "$in" >"$out"
+}
+
+# brew_sudo_gate <Brewfile> — sets BREW_GATED_FILE, the Brewfile to hand to
+# `brew bundle`. When sudo can ask for a password, authenticate once and keep
+# it fresh, and use the Brewfile as is. When it can't (no terminal, e.g. an
+# IDE or agent shell), use a copy without the casks that need a password, so
+# everything else still installs; their names go to BREW_SUDO_SKIPPED.
+BREW_GATED_FILE=""
+BREW_SUDO_SKIPPED=""
+brew_sudo_gate() {
+  local sudo_casks
+  BREW_GATED_FILE="$1"
+  BREW_SUDO_SKIPPED=""
+  if sudo_possible; then
+    sudo_keepalive
+    return 0
+  fi
+  # shellcheck disable=SC2046
+  sudo_casks="$(brew_sudo_casks $(brew_casks "$1"))"
+  [ -n "$sudo_casks" ] || return 0
+  BREW_SUDO_SKIPPED="$(echo $sudo_casks)"
+  BREW_GATED_FILE="$(mktemp "${TMPDIR:-/tmp}/macos-Brewfile.XXXXXX")"
+  on_exit "rm -f '$BREW_GATED_FILE'"
+  # shellcheck disable=SC2086
+  brew_without "$1" "$BREW_GATED_FILE" $sudo_casks
+}
+
+# brew_due_casks <names> <due...> — the names that are also in the due list.
+brew_due_casks() {
+  local names=" $1 " c out=""
+  shift
+  for c in "$@"; do
+    case "$names" in *" $c "*) out="$out $c" ;; esac
+  done
+  echo $out
+}
+
 # brew_bundle_install <Brewfile> — install what is missing; never upgrades
-# (that is `macos upgrade`), so a second run changes nothing.
+# (that is `macos upgrade`), so a second run changes nothing. Without a
+# terminal for sudo, casks that need a password are left for the next run
+# from a terminal.
 brew_bundle_install() {
+  local file skipped
   if brew bundle check --file="$1" --no-upgrade >/dev/null 2>&1; then
     skip "all declared apps are installed"
     return 0
@@ -100,11 +161,17 @@ brew_bundle_install() {
     brew_missing "$1" | sed 's/^/    /' >&2
     return 0
   fi
+  file="$1"
   if command -v sudo_keepalive >/dev/null 2>&1; then
-    sudo_preflight
-    sudo_keepalive
+    brew_sudo_gate "$1"
+    file="$BREW_GATED_FILE"
+    # shellcheck disable=SC2046
+    skipped="$(brew_due_casks "$BREW_SUDO_SKIPPED" $(brew_missing "$1" | awk '$1 == "cask" { print $2 }'))"
+    if [ -n "$skipped" ]; then
+      warn "not installed, they need your password and there is no terminal to type it in: $skipped (run 'macos apply' from a terminal)"
+    fi
   fi
-  brew bundle install --file="$1" --no-upgrade
+  brew bundle install --file="$file" --no-upgrade
 }
 
 # Pruning only ever touches formulae, casks and taps. Homebrew would also run

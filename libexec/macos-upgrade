@@ -12,6 +12,9 @@
 #               the ones that restart the Mac
 # --yes asks nothing: unused dependencies are kept and restart-requiring
 # macOS updates are only listed. `macos update` runs this after applying.
+# Without a terminal for sudo's password (an IDE or agent shell), casks that
+# install from a .pkg and macOS updates are skipped and named at the end;
+# everything else still upgrades.
 
 # shellcheck source=lib/common.sh
 . "${MACOS_ROOT:=$(cd -- "$(dirname -- "$0")/.." && pwd -P)}/lib/common.sh"
@@ -52,6 +55,8 @@ if ! dry_run && command -v caffeinate >/dev/null 2>&1; then
 fi
 
 failed=""
+# Left for a run from a terminal: sudo can't ask for the password here.
+skipped=""
 
 step "Homebrew"
 brew_env
@@ -61,9 +66,15 @@ if dry_run; then
   say "Outdated:"
   brew outdated --verbose >&2 || true
 else
-  sudo_preflight
-  sudo_keepalive
-  if ! brew bundle install --file="$MERGED_BREWFILE" --upgrade; then
+  brew_sudo_gate "$MERGED_BREWFILE"
+  if [ -n "$BREW_SUDO_SKIPPED" ]; then
+    # Only the ones this run would have touched are worth reporting.
+    # shellcheck disable=SC2046
+    due="$(brew_due_casks "$BREW_SUDO_SKIPPED" $(brew outdated --cask --quiet 2>/dev/null || true) \
+      $(brew_missing "$MERGED_BREWFILE" | awk '$1 == "cask" { print $2 }'))"
+    [ -z "$due" ] || skipped="$skipped $due"
+  fi
+  if ! brew bundle install --file="$BREW_GATED_FILE" --upgrade; then
     warn "some packages failed to upgrade (see above); continuing with the rest"
     failed="$failed homebrew"
   fi
@@ -132,6 +143,10 @@ labels_now="$(awk '/^\* Label: / { sub(/^\* Label: /, ""); l = $0; next } l != "
 labels_restart="$(awk '/^\* Label: / { sub(/^\* Label: /, ""); l = $0; next } l != "" { if ($0 ~ /Action: restart/) print l; l = "" }' <<<"$list")"
 if [ -z "$labels_now$labels_restart" ]; then
   skip "macOS is up to date"
+elif ! dry_run && ! sudo_possible; then
+  say "Updates available:"
+  printf '%s\n' "$labels_now" "$labels_restart" | sed '/^$/d; s/^/    /' >&2
+  skipped="$skipped macOS-updates"
 else
   if [ -n "$labels_now" ]; then
     say "Updates that need no restart:"
@@ -158,6 +173,9 @@ EOF
   fi
 fi
 
+if [ -n "$skipped" ]; then
+  warn "skipped, they need your password and there is no terminal to type it in:$skipped (run 'macos upgrade' from a terminal)"
+fi
 if [ -n "$failed" ]; then
   die "upgrade finished with errors in:$failed"
 fi

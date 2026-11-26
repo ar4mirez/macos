@@ -38,6 +38,7 @@ The engine (this repo, public) holds no personal data. Brewfiles, `defaults.conf
 
 ## Bootstrap constraints
 - **No stdin:** under `curl | bash`, stdin is the pipe, so prompts read from `/dev/tty`. `MACOS_PROFILE=… MACOS_YES=1` runs the whole thing without prompts.
+- **sudo without a terminal:** sudo asks for the password on `/dev/tty`, which an IDE or agent shell doesn't have. `bootstrap` stops before changing anything. `apply` and `upgrade` leave out only what needs the password: casks whose installer is a `.pkg` (read from `brew info --json`, not from Brewfile comments), Touch ID for sudo, and macOS updates. They do everything else and name what they skipped.
 - **Old bash:** a fresh Mac only has `/bin/bash` 3.2, so `boot.sh`, `bin/macos`, `lib/` and `bootstrap` must stay 3.2-safe.
 - **Clone over HTTPS:** the private dotfiles repo is cloned over HTTPS, with `gh` as the **only** credential helper. SSH isn't usable until 1Password's agent is running, so `gh` stays on `git_protocol https` until identity is verified.
   - `git -c credential.helper=` must come before `-c credential.helper='!gh auth git-credential'`. The empty value clears the Command Line Tools' system `osxkeychain` helper. Otherwise that helper answers first with whatever token it cached earlier and keeps a copy of every new one. After `gh auth refresh`, that cached token is stale, and pushes fail even though `gh` holds the right scopes.

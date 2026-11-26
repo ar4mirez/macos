@@ -653,6 +653,19 @@ t_apply_installs() {
 }
 check "apply installs missing entries without upgrading" t_apply_installs
 
+t_apply_no_terminal() {
+  # No terminal for sudo: install what needs no password, name the rest.
+  phase3_env
+  STUB_SUDO_RC=1 MACOS_SUDO_TTY=/nonexistent/tty STUB_BREW_BUNDLE_CHECK_RC=1 \
+    STUB_BREW_BUNDLE_CHECK_ERR="→ Cask slack needs to be installed." \
+    STUB_BREW_INFO___CASK_OUT='{"casks":[{"token":"slack","artifacts":[{"pkg":["Slack.pkg"]}]}]}' \
+    "$M" apply </dev/null >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -q "^brew bundle install --file=$TMPDIR/macos-Brewfile\.[A-Za-z0-9]* --no-upgrade" "$STUB_LOG" &&
+    grep -q "not installed, they need your password and there is no terminal to type it in: slack (run 'macos apply' from a terminal)" "$SANDBOX/o" &&
+    ! grep -q 'administrator access is needed' "$SANDBOX/o" || { cat "$STUB_LOG" "$SANDBOX/o"; return 1; }
+}
+check "apply without a terminal for sudo installs the rest and names the .pkg casks it left" t_apply_no_terminal
+
 t_missing_on_stderr() {
   phase3_env
   # Homebrew 7 prints `bundle check --verbose` results on stderr.
@@ -921,6 +934,51 @@ t_upgrade_low_space() {
   grep -q 'upgrading needs at least 99999999 GB' "$SANDBOX/o" && ! grep -q '^brew update' "$STUB_LOG"
 }
 check "upgrade refuses to start without enough free disk space" t_upgrade_low_space
+
+# Homebrew's JSON for a cask installed from a .pkg, which needs sudo.
+PKG_CASK_JSON='{"casks":[{"token":"slack","artifacts":[{"uninstall":[]},{"pkg":["Slack.pkg"]},{"zap":[]}]}]}'
+
+t_upgrade_no_terminal() {
+  # No cached sudo and no terminal (an IDE or agent shell): upgrade the rest,
+  # leave .pkg casks and macOS updates for a run from a terminal.
+  phase3_env
+  STUB_SUDO_RC=1 MACOS_SUDO_TTY=/nonexistent/tty STUB_BREW_INFO___CASK_OUT="$PKG_CASK_JSON" \
+    STUB_BREW_OUTDATED_OUT=slack STUB_SOFTWAREUPDATE___LIST_OUT="$SU_LIST" \
+    "$M" upgrade --yes </dev/null >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -q "^brew bundle install --file=$TMPDIR/macos-Brewfile\.[A-Za-z0-9]* --upgrade" "$STUB_LOG" &&
+    grep -q '^mise upgrade' "$STUB_LOG" && ! grep -q '^sudo softwareupdate --install' "$STUB_LOG" &&
+    grep -q 'Safari19.1-19.1' "$SANDBOX/o" &&
+    grep -q "skipped, they need your password and there is no terminal to type it in: slack macOS-updates (run 'macos upgrade' from a terminal)" "$SANDBOX/o" &&
+    grep -q 'upgrade finished' "$SANDBOX/o" || { cat "$STUB_LOG" "$SANDBOX/o"; return 1; }
+}
+check "upgrade without a terminal for sudo skips only .pkg casks and macOS updates, and says so" t_upgrade_no_terminal
+
+t_upgrade_no_terminal_nothing_due() {
+  # A .pkg cask that is up to date is not worth a warning.
+  phase3_env
+  STUB_SUDO_RC=1 MACOS_SUDO_TTY=/nonexistent/tty STUB_BREW_INFO___CASK_OUT="$PKG_CASK_JSON" \
+    "$M" upgrade --yes </dev/null >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  ! grep -q 'skipped' "$SANDBOX/o" && grep -q 'upgrade finished' "$SANDBOX/o"
+}
+check "upgrade without a terminal stays quiet when no .pkg cask is due" t_upgrade_no_terminal_nothing_due
+
+t_upgrade_terminal_keeps_brewfile() {
+  # With sudo available nothing is filtered, even when a .pkg cask is due.
+  phase3_env
+  STUB_BREW_INFO___CASK_OUT="$PKG_CASK_JSON" STUB_BREW_OUTDATED_OUT=slack \
+    "$M" upgrade --yes >"$SANDBOX/o" 2>&1 || { cat "$SANDBOX/o"; return 1; }
+  grep -q "^brew bundle install --file=$MACOS_STATE/Brewfile --upgrade" "$STUB_LOG" &&
+    ! grep -q '^brew info --cask --json=v2' "$STUB_LOG" && ! grep -q 'skipped' "$SANDBOX/o"
+}
+check "upgrade with sudo available upgrades the whole Brewfile" t_upgrade_terminal_keeps_brewfile
+
+t_brew_without() {
+  printf 'brew "git"\ncask "slack"\ncask "slack-cli"\ncask "zoom", args: { appdir: "/Applications" }\ncask "loom"\n' >"$SANDBOX/in"
+  bash -c '. "$1/lib/common.sh" && . "$1/lib/run.sh" && . "$1/lib/brew.sh" && brew_without "$2" "$3" slack zoom' _ \
+    "$ROOT" "$SANDBOX/in" "$SANDBOX/out" || return 1
+  [ "$(cat "$SANDBOX/out")" = "$(printf 'brew "git"\ncask "slack-cli"\ncask "loom"')" ] || { cat "$SANDBOX/out"; return 1; }
+}
+check "brew_without drops exactly the named casks, options and all" t_brew_without
 
 # ---------------------------------------------------------------------------
 section "apps"
